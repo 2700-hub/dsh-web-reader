@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.7
+// @version      1.21.8
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.7';
+  const LOCAL_VERSION = '1.21.8';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -1028,6 +1028,12 @@
 
   window.__dshPickVoice = pickVoice; // 调试用：在 Console 里看实际会选哪个音色
 
+  // 当前音色显示：本地模式固定是云健，别让人误以为系统音色就是当前音色
+  function voiceBadgeText() {
+    if (state.local) return '云健（本地服务）';
+    return state.voiceName || '（系统默认）';
+  }
+
   // 语音引擎冷启动是"点了朗读要等一下"的一部分：提前念一个静音串把它叫醒。
   // 浏览器若要求用户手势才能发声，这里会静默失败，不影响正常朗读。
   function warmUpEngine() {
@@ -1142,6 +1148,8 @@
     try { localStorage.setItem(LS_LOCAL, '0'); } catch (err) { /* 忽略 */ }
     const cb = document.querySelector('.dshr-local-cb');
     if (cb) cb.checked = false;
+    const nameEl = root && root.querySelector('.dshr-voice-name');
+    if (nameEl) nameEl.textContent = voiceBadgeText();
     toast(reason || '本地语音不可用，已切回系统语音');
     const cur = state.chunks[state.index];
     state.gen += 1;
@@ -1944,6 +1952,7 @@
       localCb.addEventListener('change', () => {
         state.local = localCb.checked;
         localStorage.setItem(LS_LOCAL, state.local ? '1' : '0');
+        updateVoiceBadge();
         stop();
         if (!state.local) { toast('已切回系统语音'); render(); return; }
         localPing().then((ok) => {
@@ -1956,6 +1965,7 @@
             showStartServer(true);
             toast('本地语音服务未启动：先点「本地语音服务怎么用？」');
           }
+          updateVoiceBadge();
           render();
         });
       });
@@ -2159,7 +2169,7 @@
     // ---------- 音色：标亮当前选择 + 自动试听 ----------
     function updateVoiceBadge() {
       const nameEl = root.querySelector('.dshr-voice-name');
-      if (nameEl) nameEl.textContent = state.voiceName || '（系统默认）';
+      if (nameEl) nameEl.textContent = voiceBadgeText();
     }
 
     function speakSample() {
@@ -2233,7 +2243,7 @@
       state.voiceName = chosen.name;
     }
     const nameEl = root && root.querySelector('.dshr-voice-name');
-    if (nameEl) nameEl.textContent = state.voiceName || '（系统默认）';
+    if (nameEl) nameEl.textContent = voiceBadgeText();
   }
 
   function render(msg) {
