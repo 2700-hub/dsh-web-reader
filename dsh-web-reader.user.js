@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.8
+// @version      1.21.9
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.8';
+  const LOCAL_VERSION = '1.21.9';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -240,7 +240,7 @@
       if (el.tagName === 'PRE') {
         // 代码块逐行念会一顿一顿的：压成一行，当一句话读完
         t = t.replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
-        if (t.length > 400) t = t.slice(0, 400) + '…';
+        if (t.length > 400) t = t.slice(0, 400);
       }
       blocks.push({ el, text: t, start });
       start += t.length + 1;
@@ -891,18 +891,25 @@
       let ci = Math.max(0, Math.min(charIndex, chunkText.length - 1));
       let guard = 0;
       while (ci < chunkText.length - 1 && /\s/.test(chunkText[ci]) && guard < 30) { ci += 1; guard += 1; }
-      // 取 14 个字的窗口做定位：单个字在全文里会重名，窗口才够唯一
-      const WIN = 14;
-      const winStart = Math.max(0, Math.min(ci, chunkText.length - WIN));
-      const context = chunkText.slice(winStart, winStart + WIN).replace(/\s+/g, '');
-      if (context.length < 2) { hlTrace('context-too-short'); return; }
-      const targetOffset = chunkText.slice(winStart, ci).replace(/\s+/g, '').length;
+      // 取 14 个字的窗口做定位：单个字在全文里会重名，窗口才够唯一。
+      // 代码/特殊符号可能让长窗口匹配不上，所以从 14 递减到 4 再试。
       const from = Math.max(0, (state.hlSearchPos || 0) - 80);
-      let idx = cache.norm.indexOf(context, from);
-      // 找不到时只往回看一小段，绝不回到全文开头——
-      // 否则重复词会让高亮在几个代码块之间来回跳（B6）
-      if (idx < 0) idx = cache.norm.indexOf(context, Math.max(0, from - 120));
-      if (idx < 0) { hlTrace('not-found', { win: context, normLen: cache.norm.length }); return; }
+      let hit = null;
+      for (const win of [14, 8, 4]) {
+        const winStart = Math.max(0, Math.min(ci, chunkText.length - win));
+        const context = chunkText.slice(winStart, winStart + win).replace(/\s+/g, '');
+        if (context.length < 2) continue;
+        let idx = cache.norm.indexOf(context, from);
+        // 找不到时只往回看一小段，绝不回到全文开头——
+        // 否则重复词会让高亮在几个代码块之间来回跳（B6）
+        if (idx < 0) idx = cache.norm.indexOf(context, Math.max(0, from - 120));
+        if (idx < 0) continue;
+        const targetOffset = chunkText.slice(winStart, ci).replace(/\s+/g, '').length;
+        hit = { idx, context, targetOffset };
+        break;
+      }
+      if (!hit) { hlTrace('not-found', { ci, normLen: cache.norm.length }); return; }
+      const { idx, context, targetOffset } = hit;
       state.hlSearchPos = idx + context.length;
       state.hlChunk = { text: chunkText, index: charIndex };
 
@@ -913,25 +920,6 @@
       const b = locatePos(cache, endRaw);
       if (!a || !b) { hlTrace('locate-fail'); return; }
       const doc = docOf(els[0]);
-      // 代码块整块高亮：逐字定位在重复词上会乱跳，而且代码超过 400 字会被
-      // 截断成「…」，那个字符在 DOM 里不存在，逐字永远找不到位置。
-      const preEl = a.node.parentElement && a.node.parentElement.closest
-        ? a.node.parentElement.closest('pre') : null;
-      if (preEl) {
-        const pr = preEl.getBoundingClientRect();
-        if (pr.width > 0 && pr.height > 0) {
-          clearPlayHighlight();
-          const pd = ensurePlayHl(0, doc);
-          pd.style.left = (pr.left - 2) + 'px';
-          pd.style.top = (pr.top - 1) + 'px';
-          pd.style.width = (pr.width + 4) + 'px';
-          pd.style.height = (pr.height + 2) + 'px';
-          pd.style.display = 'block';
-          hlTrace('ok-block', { top: Math.round(pr.top), h: Math.round(pr.height) });
-          if (!opts || !opts.noScroll) revealRect(pr, preEl);
-          return;
-        }
-      }
       const range = doc.createRange();
       range.setStart(a.node, a.offset);
       range.setEnd(b.node, b.offset);
