@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.9
+// @version      1.21.10
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.9';
+  const LOCAL_VERSION = '1.21.10';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -368,6 +368,7 @@
     // 高亮和自动滚动都挂在 scopeEl 上：手动朗读会设，自动朗读也必须设，否则没有高亮
     state.scopeEl = Array.isArray(el) ? el : (el ? [el] : []);
     state.hlCache = null;
+    state.hlNormChunk = null;
     autoLog('play', { turn, textLen: text.length });
     play(text, '自动朗读', 'auto');
   }
@@ -431,6 +432,7 @@
     }
     state.scopeEl = els;
     state.hlCache = null;
+    state.hlNormChunk = null;
     state.sentences = r.sentences.slice();
     const idx = Math.max(0, Math.min(r.index, r.sentences.length - 1));
     if (state.local && state.localReady) {
@@ -891,29 +893,48 @@
       let ci = Math.max(0, Math.min(charIndex, chunkText.length - 1));
       let guard = 0;
       while (ci < chunkText.length - 1 && /\s/.test(chunkText[ci]) && guard < 30) { ci += 1; guard += 1; }
-      // 取 14 个字的窗口做定位：单个字在全文里会重名，窗口才够唯一。
-      // 代码/特殊符号可能让长窗口匹配不上，所以从 14 递减到 4 再试。
-      const from = Math.max(0, (state.hlSearchPos || 0) - 80);
-      let hit = null;
-      for (const win of [14, 8, 4]) {
-        const winStart = Math.max(0, Math.min(ci, chunkText.length - win));
-        const context = chunkText.slice(winStart, winStart + win).replace(/\s+/g, '');
-        if (context.length < 2) continue;
-        let idx = cache.norm.indexOf(context, from);
-        // 找不到时只往回看一小段，绝不回到全文开头——
-        // 否则重复词会让高亮在几个代码块之间来回跳（B6）
-        if (idx < 0) idx = cache.norm.indexOf(context, Math.max(0, from - 120));
-        if (idx < 0) continue;
-        const targetOffset = chunkText.slice(winStart, ci).replace(/\s+/g, '').length;
-        hit = { idx, context, targetOffset };
-        break;
+      // 段锚定：先找这段开头在 norm 里的位置，之后用"段内偏移"直接算，
+      // 不再用窗口搜索——重复词不会再把高亮带到别的代码块（B6 的根因）。
+      if (state.hlNormChunk !== chunkText) {
+        const head = chunkText.slice(0, 20).replace(/\s+/g, '');
+        let s = -1;
+        if (head.length >= 2) {
+          s = cache.norm.indexOf(head, Math.max(0, state.hlSearchPos || 0));
+          if (s < 0) s = cache.norm.indexOf(head);
+        }
+        state.hlNormStart = s;
+        state.hlNormChunk = chunkText;
       }
-      if (!hit) { hlTrace('not-found', { ci, normLen: cache.norm.length }); return; }
-      const { idx, context, targetOffset } = hit;
-      state.hlSearchPos = idx + context.length;
+      let normPos = -1;
+      if (state.hlNormStart >= 0) {
+        normPos = state.hlNormStart + chunkText.slice(0, ci).replace(/\s+/g, '').length;
+      }
+      if (normPos < 0) {
+        // 段首锚点没找到时的兜底：窗口从 14 递减到 4 再试
+        const from = Math.max(0, (state.hlSearchPos || 0) - 80);
+        let hit = null;
+        for (const win of [14, 8, 4]) {
+          const winStart = Math.max(0, Math.min(ci, chunkText.length - win));
+          const context = chunkText.slice(winStart, winStart + win).replace(/\s+/g, '');
+          if (context.length < 2) continue;
+          let idx = cache.norm.indexOf(context, from);
+          // 找不到时只往回看一小段，绝不回到全文开头
+          if (idx < 0) idx = cache.norm.indexOf(context, Math.max(0, from - 120));
+          if (idx < 0) continue;
+          const targetOffset = chunkText.slice(winStart, ci).replace(/\s+/g, '').length;
+          hit = { idx, context, targetOffset };
+          break;
+        }
+        if (!hit) { hlTrace('not-found', { ci, normLen: cache.norm.length }); return; }
+        normPos = hit.idx + Math.min(hit.targetOffset, hit.context.length - 1);
+        state.hlSearchPos = hit.idx + hit.context.length;
+      } else {
+        if (normPos >= cache.norm.length) { hlTrace('anchor-overflow', { normPos, len: cache.norm.length }); return; }
+        state.hlSearchPos = normPos + 1;
+      }
       state.hlChunk = { text: chunkText, index: charIndex };
 
-      const pos = Math.min(cache.map.length - 1, idx + Math.min(targetOffset, context.length - 1));
+      const pos = Math.min(cache.map.length - 1, Math.max(0, normPos));
       const startRaw = cache.map[pos];
       const endRaw = cache.map[pos] + 1;
       const a = locatePos(cache, startRaw);
@@ -933,7 +954,7 @@
       d.style.width = (r.width + 4) + 'px';
       d.style.height = (r.height + 2) + 'px';
       d.style.display = 'block';
-      hlTrace('ok', { ci, idx, left: Math.round(r.left), top: Math.round(r.top) });
+      hlTrace('ok', { ci, normPos, left: Math.round(r.left), top: Math.round(r.top) });
       if (!opts || !opts.noScroll) revealRect(r, a.node);
     } catch (err) {
       hlTrace('exception', { msg: String(err && err.message || err) });
@@ -1069,6 +1090,7 @@
     state.queued = 0;
     state.current = null;
     state.hlCache = null;
+    state.hlNormChunk = null;
     state.hlChunk = null;
     state.hlSearchPos = 0;
     clearPlayHighlight();
@@ -1100,6 +1122,7 @@
     state.index = state.chunks.length;
     state.progress = state.sentences.length;
     state.hlChunk = null;
+    state.hlNormChunk = null;
     state.hlSearchPos = 0;
     clearPlayHighlight();
     clearInterval(state.localTimer);
@@ -1349,6 +1372,7 @@
       state.boundary = null;
       state.bnd = { i, char: 0, at: performance.now(), rate: 0, sawBoundary: false };
       state.bndLast = 0;
+      state.hlNormChunk = null; // 新段重新锚定
       startBndLoop();
       if (state.scopeEl && state.scopeEl.length) {
         // 不要在这里重置 hlSearchPos：每段都从全文开头找，重复词就会跳回前一段。
@@ -2449,6 +2473,7 @@
       if (!text) { toast('这里没有可朗读的内容'); return; }
       state.scopeEl = [scope];
       state.hlCache = null;
+    state.hlNormChunk = null;
       let offset = offsetOfLineAtPoint(e.clientX, e.clientY, blocks, d);
       if (offset === null || offset === undefined) offset = offsetOfBlockAtPoint(e.clientX, e.clientY, blocks, d);
       if (offset === null || offset === undefined) offset = 0;
@@ -2467,6 +2492,7 @@
     const scope = els.length ? els : [turn];
     state.scopeEl = scope;
     state.hlCache = null;
+    state.hlNormChunk = null;
     const blocks = collectBlocksMulti(scope);
     const text = blocks.length ? textFromBlocks(blocks) : textOfTurn(turn);
     let offset = offsetOfLineAtPoint(e.clientX, e.clientY, blocks, d);

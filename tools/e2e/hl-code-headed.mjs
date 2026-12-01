@@ -47,7 +47,8 @@ await page.evaluate(() => {
     <div data-chat-turn="2" data-chat-flow-kind="assistant-step">
       <p>下面是代码。</p>
       <pre id="code">const a = 1;
-const b = 2;
+const a = 1;
+const a = 1;
 function f(x) { return x + 1; }
 // 重复词 alpha alpha alpha
 console.log('测试', { a, b });</pre>
@@ -71,6 +72,7 @@ for (let i = 0; i < 120; i += 1) {
       playing: window.__dshState.playing,
       speaking: window.speechSynthesis.speaking,
       hl: window.__dshState.hlChunk ? window.__dshState.hlChunk.index : null,
+      chunkIdx: window.__dshState.index,
       trace: window.__dshHlTrace ? window.__dshHlTrace.reason : null,
       boxW: r ? Math.round(r.width) : null,
       boxH: r ? Math.round(r.height) : null,
@@ -95,9 +97,17 @@ const traces = {};
 for (const s of samples) traces[s.trace] = (traces[s.trace] || 0) + 1;
 const notFound = samples.filter((s) => s.trace === 'not-found').length;
 
+// 同一段内高亮只能前进，回退超过 2 个字符就算跳位（重复词 bug）
+let badJumps = 0;
+for (let i = 1; i < samples.length; i += 1) {
+  const a = samples[i - 1];
+  const b = samples[i];
+  if (a.chunkIdx === b.chunkIdx && a.hl != null && b.hl != null && b.hl < a.hl - 2) badJumps += 1;
+}
+
 console.log('总样本:', samples.length, '| pre 内样本:', inPre.length);
 console.log('ok-block 样本:', blockSamples.length, '| 逐字样本(宽<40):', charSamples.length, '| 近整块宽:', wideSamples.length);
-console.log('trace 分布:', JSON.stringify(traces), '| not-found:', notFound);
+console.log('trace 分布:', JSON.stringify(traces), '| not-found:', notFound, '| 大幅回跳:', badJumps);
 console.log('pre 宽:', inPre.length ? inPre[0].preW : null);
 console.log('前 12 个 pre 内样本:');
 for (const s of inPre.slice(0, 12)) {
@@ -108,6 +118,6 @@ await page.screenshot({ path: path.join(root, 'tools', 'e2e', 'hl-code.png') });
 await browser.close();
 server.close();
 
-const ok = charSamples.length > 0 && blockSamples.length === 0 && notFound === 0;
-console.log(ok ? 'RESULT: PASS（代码块逐字高亮，无丢失）' : 'RESULT: FAIL（代码块整块高亮或定位丢失）');
+const ok = charSamples.length > 0 && blockSamples.length === 0 && notFound === 0 && badJumps === 0;
+console.log(ok ? 'RESULT: PASS（代码块逐字高亮，无丢失，无回跳）' : 'RESULT: FAIL（整块/丢失/回跳）');
 process.exit(ok ? 0 : 1);
