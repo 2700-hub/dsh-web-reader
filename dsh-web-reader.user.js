@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.11
+// @version      1.21.12
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.11';
+  const LOCAL_VERSION = '1.21.12';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -412,42 +412,47 @@
   function collectTurnStream(turn) {
     const id = turn && turn.getAttribute ? turn.getAttribute('data-chat-turn') : turn;
     const rows = autoRows(id);
-    const els = [];
-    const blocks = [];
-    let base = 0;
-    const pushBlock = (el, text) => {
-      if (!text) return;
-      blocks.push({ el, text, start: base });
-      base += text.length + 1;
+    const build = (allowNested) => {
+      const els = [];
+      const blocks = [];
+      let base = 0;
+      const pushBlock = (el, text) => {
+        if (!text) return;
+        blocks.push({ el, text, start: base });
+        base += text.length + 1;
+      };
+      for (const r of rows) {
+        const k = r.getAttribute('data-chat-flow-kind');
+        if (k === 'question-reply') {
+          const dt = r.querySelector('dt') || r;
+          const text = (dt.innerText || '').trim();
+          if (!text) continue;
+          els.push(r);
+          pushBlock(dt, text);
+          continue;
+        }
+        if (k !== 'assistant' && k !== 'assistant-step') continue;
+        if (!allowNested && isNestedTurnRow(r)) continue; // 过程/思考
+        const bs = collectBlocks(r);
+        if (!bs.length) {
+          const t = (r.innerText || '').trim();
+          if (!t) continue;
+          els.push(r);
+          pushBlock(r, t);
+          continue;
+        }
+        els.push(r);
+        for (const b of bs) {
+          blocks.push({ el: b.el, text: b.text, start: base + b.start });
+        }
+        const last = bs[bs.length - 1];
+        base += last.start + last.text.length + 1;
+      }
+      return { els, blocks, text: textFromBlocks(blocks) };
     };
-    for (const r of rows) {
-      const k = r.getAttribute('data-chat-flow-kind');
-      if (k === 'question-reply') {
-        const dt = r.querySelector('dt') || r;
-        const text = (dt.innerText || '').trim();
-        if (!text) continue;
-        els.push(r);
-        pushBlock(dt, text);
-        continue;
-      }
-      if (k !== 'assistant' && k !== 'assistant-step') continue;
-      if (isNestedTurnRow(r)) continue; // 过程/思考
-      const bs = collectBlocks(r);
-      if (!bs.length) {
-        const t = (r.innerText || '').trim();
-        if (!t) continue;
-        els.push(r);
-        pushBlock(r, t);
-        continue;
-      }
-      els.push(r);
-      for (const b of bs) {
-        blocks.push({ el: b.el, text: b.text, start: base + b.start });
-      }
-      const last = bs[bs.length - 1];
-      base += last.start + last.text.length + 1;
-    }
-    return { els, blocks, text: textFromBlocks(blocks) };
+    const top = build(false);
+    // 老版本/变体把回答也包在过程行里时，退回"不过滤嵌套"，别读不出东西
+    return top.els.length ? top : build(true);
   }
 
   // 便宜的变更指纹：长度变了才重新拼文本（innerText 会触发布局，别每 250ms 都跑）
@@ -457,7 +462,6 @@
     for (const r of rows) {
       const k = r.getAttribute('data-chat-flow-kind');
       if (k !== 'assistant' && k !== 'assistant-step' && k !== 'question-reply') continue;
-      if (k !== 'question-reply' && isNestedTurnRow(r)) continue;
       const t = r.textContent || '';
       sig = (sig * 31 + t.length) % 2147483647;
     }
