@@ -21,7 +21,7 @@ describe('脚本加载', () => {
   it('不建面板也能加载，并挂出测试钩子', () => {
     const { api, window } = loadReader();
     assert.match(window.__dshProbe, /^v\d+\.\d+\.\d+$/);
-    for (const name of ['splitSentences', 'buildChunksFrom', 'textFromBlocks', 'compareVersions', 'estimateFor', 'uniqueTurnIds', 'pickNewTurns', 'shouldAutoRead']) {
+    for (const name of ['splitSentences', 'sentenceStarts', 'completeDeltaLength', 'buildChunksFrom', 'textFromBlocks', 'compareVersions', 'estimateFor', 'uniqueTurnIds', 'pickNewTurns', 'shouldAutoRead']) {
       assert.equal(typeof api[name], 'function', `缺少 ${name}`);
     }
   });
@@ -167,6 +167,58 @@ describe('块偏移契约：点哪读哪的地基', () => {
     const { api } = loadReader();
     assert.equal(api.textFromBlocks([{ text: 'a' }, { text: 'b' }]), 'a\nb');
     assert.equal(api.textFromBlocks([]), '');
+  });
+});
+
+describe('点哪读哪：句子在原文里的真实位置', () => {
+  it('句子的 start 就是它在原文里的下标（含换行、空格）', () => {
+    const { api } = loadReader();
+    const text = '第一段。\n第二段内容。\n  第三行没有标点';
+    const sentences = plain(api.splitSentences(text));
+    const starts = plain(api.sentenceStarts(text, sentences));
+    assert.equal(starts.length, sentences.length);
+    for (let i = 0; i < sentences.length; i += 1) {
+      assert.equal(text.slice(starts[i], starts[i] + sentences[i].length), sentences[i], `第 ${i} 句位置不对`);
+    }
+    // 旧算法按长度累加：0、4、11，和真实下标差一个换行
+    assert.deepEqual(starts, [0, 5, 14]);
+  });
+
+  it('偏移落在句子中间时，映射到这一句，而不是下一句', () => {
+    const { api } = loadReader();
+    const text = '第一段。\n第二段内容。\n第三行没有标点';
+    const sentences = plain(api.splitSentences(text));
+    const starts = plain(api.sentenceStarts(text, sentences));
+    const at = (offset) => starts.filter((s) => s <= offset).length - 1;
+    assert.equal(at(0), 0);
+    assert.equal(at(5), 1, '换行后的第二段不能落到第一段');
+    assert.equal(at(6), 1);
+    assert.equal(at(14), 2);
+  });
+
+  it('连续多个空行也不会把偏移带偏', () => {
+    const { api } = loadReader();
+    const text = '甲。\n\n\n乙。\n\n丙。';
+    const sentences = plain(api.splitSentences(text));
+    const starts = plain(api.sentenceStarts(text, sentences));
+    for (let i = 0; i < sentences.length; i += 1) {
+      assert.equal(text.slice(starts[i], starts[i] + sentences[i].length), sentences[i]);
+    }
+  });
+});
+
+describe('边生成边读：只念完整的句子', () => {
+  it('已经以句末标点/换行结尾的，整段可读', () => {
+    const { api } = loadReader();
+    assert.equal(api.completeDeltaLength('你好。'), 3);
+    assert.equal(api.completeDeltaLength('你好。\n'), 4);
+    assert.equal(api.completeDeltaLength(''), 0);
+  });
+
+  it('半句话不交出去，等它长完', () => {
+    const { api } = loadReader();
+    assert.equal(api.completeDeltaLength('你好。世界'), 3);
+    assert.equal(api.completeDeltaLength('只有半句没标点'), 0);
   });
 });
 

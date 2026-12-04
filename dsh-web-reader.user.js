@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.10
+// @version      1.21.11
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.10';
+  const LOCAL_VERSION = '1.21.11';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -98,7 +98,7 @@
     queued: 0,
     progress: 0,
     local: localStorage.getItem(LS_LOCAL) === '1',
-    // 自动朗读：只在回合结束时读明确的回答容器（见 scanAuto）
+    // 自动朗读：回合没结束也读新增的完整句子（见 readTurnDelta）
     auto: localStorage.getItem(LS_AUTO) === '1',
     autoSeen: new Set(),
     autoBaseline: 0,
@@ -109,6 +109,9 @@
     autoSession: '',
     resume: null,
     autoWaitLogged: new Set(),
+    // 每个回合"读到哪了"：开放式回合会边生成边追加，只读新增部分，不重复念
+    autoRead: new Map(),
+    autoTurn: 0,
     lastSpeakAt: 0,
     localReady: false,
     localAudio: null,
@@ -143,6 +146,8 @@
   // 测试钩子：纯函数在 Node 里用 vm 加载本文件时可见（浏览器里只是多挂一个对象，无副作用）
   window.__dshTest = {
     splitSentences,
+    sentenceStarts,
+    completeDeltaLength,
     buildChunksFrom,
     textFromBlocks,
     compareVersions,
@@ -186,6 +191,56 @@
       }
     }
     return out;
+  }
+
+  // 把句子按原文位置对回去。splitSentences 会 trim、合并空白，句子长度之和
+  // 并不等于原文偏移；以前拿"长度累加"去比 offset，越往后差得越多，
+  // Alt+点某一行会落在下面好几句（长回合里尤其明显）。
+  function sentenceStarts(text, sentences) {
+    const src = String(text || '');
+    const starts = [];
+    let cursor = 0;
+    for (let i = 0; i < sentences.length; i += 1) {
+      const s = sentences[i];
+      let at = src.indexOf(s, cursor);
+      let end = at >= 0 ? at + s.length : cursor;
+      if (at < 0) {
+        // 句子里的空白被压过：按"忽略空白"再对一次
+        let ti = cursor;
+        let si = 0;
+        let startAt = -1;
+        while (ti < src.length && si < s.length) {
+          if (/\s/.test(src[ti])) { ti += 1; continue; }
+          if (src[ti] === s[si]) {
+            if (startAt < 0) startAt = ti;
+            ti += 1;
+            si += 1;
+            continue;
+          }
+          break;
+        }
+        at = si === s.length && startAt >= 0 ? startAt : cursor;
+        end = si === s.length ? ti : cursor;
+      }
+      starts.push(at);
+      cursor = end;
+    }
+    return starts;
+  }
+
+  // 边生成边读时，只把"已经成句"的部分交出去，别把半句话念一半。
+  // 直接找最后一个句末标点/换行，不套 splitSentences（它会把短碎片并进上一句，
+  // 那样"你好。世界"会整段变成一句，反而读不出来）。
+  function completeDeltaLength(delta) {
+    const d = String(delta || '');
+    if (!d) return 0;
+    const re = /[。！？!?；;…\n]/g;
+    let last = -1;
+    let m;
+    while ((m = re.exec(d))) last = m.index;
+    if (last < 0) return 0;
+    if (/^\s*$/.test(d.slice(last + 1))) return d.length;
+    return last + 1;
   }
 
   function buildChunksFrom(start, maxChars) {
@@ -329,16 +384,84 @@
 
   // 新版（dsh 0.2.2）把一条回答拆成多个 assistant-step 行，中间夹着 tool-call，
   // 且删掉了 data-turn-process-answer。所以"回答"是一组元素，不是单个容器。
+  //
+  // 关键：过程（思考 / 工具调用）被包在一个没有 flow-kind 的回合行里，
+  // 里面的 assistant-step 是"思考"摘要。只取最外层的回答行，别把英文推理念出来。
+  function isNestedTurnRow(el) {
+    return !!(el.parentElement && el.parentElement.closest && el.parentElement.closest('[data-chat-turn]'));
+  }
+
   function answerElsOf(turn) {
     // 允许传回合号，也允许传回合元素
     const id = turn && turn.getAttribute ? turn.getAttribute('data-chat-turn') : turn;
     const rows = autoRows(id);
-    const out = [];
+    const all = [];
+    const top = [];
     for (const r of rows) {
       const k = r.getAttribute('data-chat-flow-kind');
-      if (k === 'assistant' || k === 'assistant-step') out.push(r);
+      if (k !== 'assistant' && k !== 'assistant-step') continue;
+      all.push(r);
+      if (!isNestedTurnRow(r)) top.push(r);
     }
-    return out;
+    // 万一某个版本把回答也放进了过程容器，至少别丢内容
+    return top.length ? top : all;
+  }
+
+  // 一条回答的"可读流"：最外层回答行 + 问题卡片（dt 里的题干，dd 是用户答案，不念）。
+  // 按 DOM 顺序拼起来，start 是相对整段文本的偏移——点哪儿读哪儿和高亮用的是同一份文本。
+  function collectTurnStream(turn) {
+    const id = turn && turn.getAttribute ? turn.getAttribute('data-chat-turn') : turn;
+    const rows = autoRows(id);
+    const els = [];
+    const blocks = [];
+    let base = 0;
+    const pushBlock = (el, text) => {
+      if (!text) return;
+      blocks.push({ el, text, start: base });
+      base += text.length + 1;
+    };
+    for (const r of rows) {
+      const k = r.getAttribute('data-chat-flow-kind');
+      if (k === 'question-reply') {
+        const dt = r.querySelector('dt') || r;
+        const text = (dt.innerText || '').trim();
+        if (!text) continue;
+        els.push(r);
+        pushBlock(dt, text);
+        continue;
+      }
+      if (k !== 'assistant' && k !== 'assistant-step') continue;
+      if (isNestedTurnRow(r)) continue; // 过程/思考
+      const bs = collectBlocks(r);
+      if (!bs.length) {
+        const t = (r.innerText || '').trim();
+        if (!t) continue;
+        els.push(r);
+        pushBlock(r, t);
+        continue;
+      }
+      els.push(r);
+      for (const b of bs) {
+        blocks.push({ el: b.el, text: b.text, start: base + b.start });
+      }
+      const last = bs[bs.length - 1];
+      base += last.start + last.text.length + 1;
+    }
+    return { els, blocks, text: textFromBlocks(blocks) };
+  }
+
+  // 便宜的变更指纹：长度变了才重新拼文本（innerText 会触发布局，别每 250ms 都跑）
+  function streamSignature(turn) {
+    const rows = autoRows(turn);
+    let sig = rows.length;
+    for (const r of rows) {
+      const k = r.getAttribute('data-chat-flow-kind');
+      if (k !== 'assistant' && k !== 'assistant-step' && k !== 'question-reply') continue;
+      if (k !== 'question-reply' && isNestedTurnRow(r)) continue;
+      const t = r.textContent || '';
+      sig = (sig * 31 + t.length) % 2147483647;
+    }
+    return sig;
   }
 
   // 只要一个锚点时用这个（续读、保存位置）
@@ -358,19 +481,102 @@
     return blocks.length ? textFromBlocks(blocks) : (el.innerText || '').trim();
   }
 
-  function enqueueAuto(turn, text, el) {
-    if (state.playing) {
-      // 新回复总是抢占：自动模式就是"追最新"。
-      // 想安静听完一条手动朗读，先把自动朗读关掉。
-      autoLog('preempt', { turn, kind: state.playKind });
-      stop();
+  // 正在读这一条时，新内容直接接在队尾，不打断、不重念
+  function appendAutoSentences(sents, turn) {
+    if (!sents.length) return;
+    const start = state.sentences.length;
+    for (const s of sents) state.sentences.push(s);
+    const extra = localBuildChunks(start);
+    for (const c of extra) state.chunks.push(c);
+    // 本地语音和系统语音互斥：本地模式下不要往系统语音队列里塞东西
+    if (!state.local) fillQueue(state.gen);
+    // 刚好在追加上来之前读完最后一段：从新内容开头接着念
+    if (!state.playing) {
+      if (state.local && state.localReady) {
+        stop();
+        state.chunks = localBuildChunks(start);
+        state.queued = 0;
+        localPlay(0);
+      } else {
+        startFrom(start);
+      }
     }
-    // 高亮和自动滚动都挂在 scopeEl 上：手动朗读会设，自动朗读也必须设，否则没有高亮
-    state.scopeEl = Array.isArray(el) ? el : (el ? [el] : []);
-    state.hlCache = null;
-    state.hlNormChunk = null;
-    autoLog('play', { turn, textLen: text.length });
-    play(text, '自动朗读', 'auto');
+    autoLog('append', { turn, start, sentences: sents.length, chunks: extra.length });
+  }
+
+  // 边生成边读：回合没结束也读，只读新增的、已经成句的那一段。
+  function readTurnDelta(turn) {
+    const prev = state.autoRead.get(turn);
+    if (prev && prev.done) return;
+    const sig = streamSignature(turn);
+    const closed = turnClosed(turn);
+    // 文本没变、而且已经读到当前末尾：跳过（别每 250ms 重拼一次 innerText）
+    if (prev && prev.sig === sig && prev.read >= prev.lastLen) {
+      if (closed && !prev.done) {
+        prev.done = true;
+        state.autoSeen.add(turn);
+      }
+      return;
+    }
+    const stream = collectTurnStream(turn);
+    if (!stream.text) return;
+    const len = stream.text.length;
+    let rec = prev;
+    if (!rec) {
+      rec = { read: 0, lastLen: 0, lastAt: 0 };
+      state.autoRead.set(turn, rec);
+    }
+    rec.sig = sig;
+    if (!prev) autoLog('ready', { turn, textLen: len, closed, segs: stream.els.length });
+    // 文本长度变了就重新计时，等一小会儿攒成句
+    if (len !== rec.lastLen) {
+      rec.lastLen = len;
+      rec.lastAt = Date.now();
+    }
+    if (rec.read >= len) {
+      if (closed) { state.autoSeen.add(turn); rec.done = true; }
+      return;
+    }
+    if (!closed) {
+      if (Date.now() - rec.lastAt < 250) {
+        // 还在蹦字：攒一下再读。DOM 变异不会再触发扫描，自己约一次
+        state.autoTimer = setTimeout(scanAuto, 300);
+        return;
+      }
+      const done = completeDeltaLength(stream.text.slice(rec.read));
+      if (done <= 0) return;
+      const cut = rec.read + done;
+      readStream(turn, stream, rec, cut, false);
+      return;
+    }
+    readStream(turn, stream, rec, len, true);
+  }
+
+  function readStream(turn, stream, rec, cut, closed) {
+    const add = stream.text.slice(rec.read, cut);
+    if (!shouldAutoRead(add)) {
+      rec.read = cut;
+      state.autoRead.set(turn, rec);
+      return;
+    }
+    const sameTurn = state.playing && state.playKind === 'auto' && state.autoTurn === turn;
+    if (sameTurn) {
+      appendAutoSentences(splitSentences(add), turn);
+    } else {
+      autoLog('play', { turn, from: rec.read, to: cut, closed, len: stream.text.length });
+      state.scopeEl = stream.els;
+      state.hlCache = null;
+      state.hlNormChunk = null;
+      state.playKind = 'auto';
+      playTextFrom(stream.text.slice(0, cut), rec.read, '自动朗读');
+      state.autoTurn = turn;
+    }
+    rec.read = cut;
+    state.autoRead.set(turn, rec);
+    if (closed && rec.read >= stream.text.length) {
+      state.autoSeen.add(turn);
+      rec.done = true;
+    }
   }
 
   // 决策日志：控制台 __dshAutoLog 看最近 50 条，用来回答"它为什么没读"
@@ -499,27 +705,13 @@
       resetForNewSession();
       return;
     }
-    const fresh = pickNewTurns(list, state.autoSeen, state.autoBaseline);
-    for (const turn of fresh) {
-      if (!turnClosed(turn)) {
-        // 每个回合只记一次 wait，别把日志刷满
-        if (!state.autoWaitLogged.has(turn)) {
-          state.autoWaitLogged.add(turn);
-          autoLog('wait', { turn, playing: state.playing });
-        }
-        continue; // 还在生成，下次扫描再看
-      }
-      state.autoWaitLogged.delete(turn);
-      const els = answerElsOf(turn);
-      if (!els.length) {
-        autoLog('no-answer', { turn });
-        continue; // 回答容器还没渲染出来，下次再看
-      }
-      const text = textOfEls(els);
-      autoLog('ready', { turn, textLen: text.length, playing: state.playing, segs: els.length });
-      if (!shouldAutoRead(text)) { state.autoSeen.add(turn); autoLog('skip-empty', { turn }); continue; }
-      state.autoSeen.add(turn); // 只读一次
-      enqueueAuto(turn, text, els);
+    // 基线之后的新回合：包括"还没结束、还在边生成边追加"的回合。
+    // 只看最后两个，别每 250ms 把整页回合都重新拼一遍。
+    const tail = list.length ? list.slice(-2) : [];
+    for (const turn of tail) {
+      if (turn <= state.autoBaseline) continue;
+      if (state.autoSeen.has(turn) && !state.autoRead.has(turn)) continue;
+      readTurnDelta(turn);
     }
   }
 
@@ -529,6 +721,8 @@
     state.autoBaseline = ids.length ? ids[ids.length - 1] : 0;
     state.autoHref = location.href;
     state.autoSeen.clear();
+    state.autoRead.clear();
+    state.autoTurn = 0;
   }
 
   // 会话监听：每 800ms 比对一次 session id。独立于自动朗读——
@@ -586,6 +780,32 @@
     });
   };
   window.__dshAutoScan = scanAuto;
+
+  // 排查"哪些行会被念"：回答行、问题卡片、被跳过的过程行，一眼看清
+  window.__dshStreamProbe = function (turnId) {
+    const ids = uniqueTurnIds(Array.prototype.map.call(
+      document.querySelectorAll('[data-chat-turn]'),
+      (r) => r.getAttribute('data-chat-turn'),
+    ));
+    const id = turnId || ids[ids.length - 1];
+    if (!id) return null;
+    const rows = autoRows(id).map((r) => ({
+      kind: r.getAttribute('data-chat-flow-kind'),
+      nested: isNestedTurnRow(r),
+      len: (r.innerText || '').length,
+      head: (r.innerText || '').replace(/\s+/g, ' ').slice(0, 40),
+    }));
+    const stream = collectTurnStream(id);
+    return {
+      turn: id,
+      closed: turnClosed(id),
+      rows,
+      streamEls: stream.els.length,
+      streamLen: stream.text.length,
+      streamHead: stream.text.replace(/\s+/g, ' ').slice(0, 120),
+      rec: state.autoRead.get(id) || null,
+    };
+  };
 
   // INV1 的探针：任何时刻 synth 和 local 至多一个为 true
   window.__dshSources = function () {
@@ -720,25 +940,33 @@
     return null;
   }
 
-  // 点击位置 → 全文偏移：只问浏览器光标落在哪，不再按行扫描
-  // （按行定位对"知道大概读到哪"没有帮助，还多一次点击时的计算）
+  // 点击位置 → 全文偏移：先问浏览器光标落在哪，再用"鼠标实际压住的那一块"校正。
+  // 点在行与行之间的缝里时，caret 会被吸到上一段，导致从上一句开始念。
   function offsetOfLineAtPoint(x, y, blocks, doc) {
-    const caret = caretAt(x, y, doc || document);
-    if (!caret || !caret.node) return null;
-    for (let i = 0; i < blocks.length; i += 1) {
-      const block = blocks[i];
-      if (block.el === caret.node || block.el.contains(caret.node)) {
-        try {
-          const cr = docOf(block.el).createRange();
-          cr.selectNodeContents(block.el);
-          cr.setEnd(caret.node, Math.min(caret.offset, (caret.node.textContent || '').length));
-          return block.start + cr.toString().length;
-        } catch (err) {
-          return block.start;
-        }
+    const d = doc || document;
+    const caret = caretAt(x, y, d);
+    const hitEl = deepElementFromPoint(x, y, d);
+    const indexOf = (node) => {
+      if (!node) return -1;
+      for (let i = 0; i < blocks.length; i += 1) {
+        const el = blocks[i].el;
+        if (el === node || el.contains(node)) return i;
       }
+      return -1;
+    };
+    const caretIdx = caret && caret.node ? indexOf(caret.node) : -1;
+    const hitIdx = indexOf(hitEl);
+    if (hitIdx >= 0 && hitIdx !== caretIdx) return blocks[hitIdx].start;
+    if (caretIdx < 0) return null;
+    const block = blocks[caretIdx];
+    try {
+      const cr = docOf(block.el).createRange();
+      cr.selectNodeContents(block.el);
+      cr.setEnd(caret.node, Math.min(caret.offset, (caret.node.textContent || '').length));
+      return block.start + cr.toString().length;
+    } catch (err) {
+      return block.start;
     }
-    return null;
   }
 
   /* ---------------- 朗读中的当前字高亮 ---------------- */
@@ -1093,6 +1321,7 @@
     state.hlNormChunk = null;
     state.hlChunk = null;
     state.hlSearchPos = 0;
+    state.autoTurn = 0;
     clearPlayHighlight();
     if (wasActive) {
       try {
@@ -1124,6 +1353,7 @@
     state.hlChunk = null;
     state.hlNormChunk = null;
     state.hlSearchPos = 0;
+    state.autoTurn = 0;
     clearPlayHighlight();
     clearInterval(state.localTimer);
     render('朗读完成');
@@ -1483,11 +1713,13 @@
       return;
     }
     let idx = 0;
-    let acc = 0;
-    for (let i = 0; i < state.sentences.length; i += 1) {
-      acc += state.sentences[i].length;
-      if (acc > offset) { idx = i; break; }
-      idx = i;
+    // 用原文位置映射，而不是"句子长度累加"：连续空白、段落分隔都不计入长度，
+    // 累加会越走越偏，点击的位置越靠后越容易落到下面几句。
+    const starts = sentenceStarts(String(text || ''), state.sentences);
+    const off = Number(offset) || 0;
+    for (let i = 0; i < starts.length; i += 1) {
+      if (starts[i] <= off) idx = i;
+      else break;
     }
     toast('从第 ' + (idx + 1) + ' / ' + state.sentences.length + ' 句开始');
     if (state.local) {
@@ -1764,7 +1996,7 @@
         <div class="dshr-cur"></div>
         <div class="dshr-voicebadge">当前音色：<b class="dshr-voice-name">-</b></div>
         <div class="dshr-row"><label class="dshr-local"><input type="checkbox" class="dshr-local-cb"> 本地语音服务（云健 · 无句间停顿）</label></div>
-        <div class="dshr-row"><label class="dshr-auto"><input type="checkbox" class="dshr-auto-cb"> 自动朗读新回复（只读明确标出的回答）</label></div>
+        <div class="dshr-row"><label class="dshr-auto"><input type="checkbox" class="dshr-auto-cb"> 自动朗读新回复（边生成边读，含问题卡片）</label></div>
         <div class="dshr-row"><button class="dshr-start-server" style="display:none">启动本地服务</button></div>
         <div class="dshr-row"><a class="dshr-local-help" target="_blank" rel="noopener"
           href="https://github.com/2700-hub/dsh-web-reader#本地语音服务可选">本地语音服务怎么用？</a></div>
@@ -1994,7 +2226,7 @@
           state.autoInit = true;
           markAutoBaseline();
           startAutoWatch();
-          toast('已开启：新回复生成完自动朗读');
+          toast('已开启：新回复边说边读，不用等整轮结束');
         } else {
           toast('已关闭自动朗读');
         }
@@ -2488,16 +2720,26 @@
       play(sel, '选中内容');
       return;
     }
-    const els = answerElsOf(turn);
+    // 点哪读哪：用和自动朗读同一份"可读流"（回答行 + 问题卡片），偏移才对得上
+    const stream = collectTurnStream(turn);
+    const els = stream.els.length ? stream.els : answerElsOf(turn);
     const scope = els.length ? els : [turn];
     state.scopeEl = scope;
     state.hlCache = null;
     state.hlNormChunk = null;
-    const blocks = collectBlocksMulti(scope);
-    const text = blocks.length ? textFromBlocks(blocks) : textOfTurn(turn);
+    const blocks = stream.blocks.length ? stream.blocks : collectBlocksMulti(scope);
+    const text = stream.text || textOfTurn(turn);
     let offset = offsetOfLineAtPoint(e.clientX, e.clientY, blocks, d);
     if (offset === null || offset === undefined) offset = offsetOfBlockAtPoint(e.clientX, e.clientY, blocks, d);
     if (offset === null || offset === undefined) offset = 0;
+    // 手动点了这条：把已显示的部分记成"已读"，免得自动朗读回头再整段念一遍
+    const turnId = Number(turn.getAttribute && turn.getAttribute('data-chat-turn'));
+    if (turnId && state.auto) {
+      const rec = state.autoRead.get(turnId) || { read: 0, lastLen: 0, lastAt: Date.now() };
+      rec.read = Math.max(rec.read, text.length);
+      rec.lastLen = text.length;
+      state.autoRead.set(turnId, rec);
+    }
     playTextFrom(text, offset, '这条消息');
   }
 
