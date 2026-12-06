@@ -1,0 +1,23 @@
+name: test
+
+# 每次 push / PR 都跑 npm test，拦「改了代码没跑测试就交差」。
+# e2e 需要真浏览器和本机 DSH 页面，不进 CI，发版前本机跑。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+      - run: npm test

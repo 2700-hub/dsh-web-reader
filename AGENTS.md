@@ -39,8 +39,22 @@ npm run e2e:stop    # 真实引擎停止/重启（有头）
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 代码怎么组织、哪些约束不能破 |
 | [docs/REGRESSION.md](docs/REGRESSION.md) | 手动回归清单 |
 | [docs/BACKLOG.md](docs/BACKLOG.md) | 待办池 |
+| [docs/WORKFLOW.md](docs/WORKFLOW.md) | 通用工作流（草稿）：证据、决策、清理 |
 
 规则只写一处：能机器检查的写进测试，SPEC 只写「必须成立什么 + 为什么」。
+
+## 交差
+
+- 只认证据：`npm test` 的输出、真机截图。用户看得见的改动必须真机看过。
+- 没验证到的部分写明「没验证到 + 为什么」，不省略。
+- 新增的检查反向试一次：把错放回去必须红，改回来必须绿。
+- 完整流程见 [docs/WORKFLOW.md](docs/WORKFLOW.md)。
+
+| 规则 | 由什么拦住 |
+|---|---|
+| 交差前跑测试 | GitHub Actions `test.yml` |
+| 文档不引用已删函数/文件 | `tests/docs.test.mjs` |
+| 不留临时朗读路径 | `PIPELINES` + `release.mjs --check` |
 
 ## 改代码时
 
