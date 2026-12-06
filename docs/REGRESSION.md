@@ -159,13 +159,15 @@ __dshAutoProbe()
 // closed 只表示整轮结束；没结束的回合也会"边生成边读"（见 readTurnDelta）
 
 __dshStreamProbe(回合号)
-// 期望：rows 里 kind=null 的过程行标记 nested=true；streamLen > 0 且 streamHead 不含思考内容
+// 期望：rows 里思考行 group="reasoning"、reasoning=true；回答行 group="response"
+// streamLen > 0 且 streamHead 不含思考内容
 // 流 = 最外层 assistant-step 行 + 问题卡片的 dt（dd 是用户答案，不念）
+// 思考行两条路径都排除：data-chat-group-part="reasoning" 优先，嵌套只是兜底判据
 ```
 
 - [ ] **N1** 勾选「自动朗读新回复」后，发一条消息 → 讲完一句就开始读，不用等整轮结束
 - [ ] **N2** 生成过程中也会读：只读已经成句的；半句话等标点补上再读
-- [ ] **N3** 只读回答层和问题卡片，不读思考/工具输出
+- [ ] **N3** 只读回答层和问题卡片，不读思考/工具输出（流式早期只有思考时也不出声）
 - [ ] **N4** 同一段内容不会读第二遍（追加走 `append`，不重头播）
 - [ ] **N14** learnharness 式交互：问题卡片出现时读题干，不读你选的答案；你答完不会重念
 - [ ] **N5** 正在读的时候又来一条 → 新回复立刻抢占，旧的停下（日志 `preempt` → `stop` → `play`）

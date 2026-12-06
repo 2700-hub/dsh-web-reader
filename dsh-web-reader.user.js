@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.12
+// @version      1.21.13
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.12';
+  const LOCAL_VERSION = '1.21.13';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -391,6 +391,13 @@
     return !!(el.parentElement && el.parentElement.closest && el.parentElement.closest('[data-chat-turn]'));
   }
 
+  // dsh 给每个回答行标了组内角色：response = 最终回答，reasoning = 思考。
+  // 思考行在"边生成边读"的时候可能还挂在最外层（折叠容器还没生成），
+  // 所以不能只靠"嵌套"判断，必须按这个标记排掉。
+  function isReasoningRow(el) {
+    return !!el && el.getAttribute && el.getAttribute('data-chat-group-part') === 'reasoning';
+  }
+
   function answerElsOf(turn) {
     // 允许传回合号，也允许传回合元素
     const id = turn && turn.getAttribute ? turn.getAttribute('data-chat-turn') : turn;
@@ -400,6 +407,7 @@
     for (const r of rows) {
       const k = r.getAttribute('data-chat-flow-kind');
       if (k !== 'assistant' && k !== 'assistant-step') continue;
+      if (isReasoningRow(r)) continue;
       all.push(r);
       if (!isNestedTurnRow(r)) top.push(r);
     }
@@ -432,6 +440,7 @@
           continue;
         }
         if (k !== 'assistant' && k !== 'assistant-step') continue;
+        if (isReasoningRow(r)) continue; // 思考，不念（流式时它可能还没被折进过程容器）
         if (!allowNested && isNestedTurnRow(r)) continue; // 过程/思考
         const bs = collectBlocks(r);
         if (!bs.length) {
@@ -456,12 +465,14 @@
   }
 
   // 便宜的变更指纹：长度变了才重新拼文本（innerText 会触发布局，别每 250ms 都跑）
+  // 只统计会被念的行，思考行变长不算变化，否则会为了思考反复重算并误读。
   function streamSignature(turn) {
     const rows = autoRows(turn);
     let sig = rows.length;
     for (const r of rows) {
       const k = r.getAttribute('data-chat-flow-kind');
       if (k !== 'assistant' && k !== 'assistant-step' && k !== 'question-reply') continue;
+      if (isReasoningRow(r)) continue;
       const t = r.textContent || '';
       sig = (sig * 31 + t.length) % 2147483647;
     }
@@ -795,9 +806,11 @@
     if (!id) return null;
     const rows = autoRows(id).map((r) => ({
       kind: r.getAttribute('data-chat-flow-kind'),
+      group: r.getAttribute('data-chat-group-part'),
+      reasoning: isReasoningRow(r),
       nested: isNestedTurnRow(r),
-      len: (r.innerText || '').length,
-      head: (r.innerText || '').replace(/\s+/g, ' ').slice(0, 40),
+      len: (r.textContent || '').length,
+      head: (r.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40),
     }));
     const stream = collectTurnStream(id);
     return {

@@ -185,6 +185,59 @@ check('回合结束后不重复整段', afterClose.sentences === beforeClose && 
   JSON.stringify({ before: beforeClose, after: afterClose.sentences, firstCount: afterClose.countFirst }));
 check('回合结束后记为已读', afterClose.played, '');
 
+// 思考行（data-chat-group-part="reasoning"）：流式时它可能还挂在最外层，
+// 不能因为"没有嵌套"就当成回答念出来。
+await page.evaluate(() => {
+  const turn = document.createElement('div');
+  turn.id = 'reason-turn';
+  turn.innerHTML = `
+    <div data-chat-turn="901" data-chat-flow-kind="assistant-step" data-chat-group-part="reasoning">
+      <p id="r901">思考：先分析一下这道题。</p>
+    </div>
+  `;
+  document.body.appendChild(turn);
+});
+await page.waitForTimeout(1200);
+const reasoningOnly = await page.evaluate(() => ({
+  text: window.__dshState.sentences.join(''),
+  spoken: window.__spoken.join(''),
+  probe: window.__dshStreamProbe(901),
+}));
+check('思考行不进朗读流', reasoningOnly.probe.streamLen === 0,
+  'streamLen=' + reasoningOnly.probe.streamLen + ' els=' + reasoningOnly.probe.streamEls);
+check('只有思考时不出声', !reasoningOnly.text.includes('先分析一下') && !reasoningOnly.spoken.includes('先分析一下'),
+  'sentences=' + JSON.stringify(reasoningOnly.text.slice(-20)));
+
+// 思考继续变长也不该触发朗读
+await page.evaluate(() => {
+  const p = document.getElementById('r901');
+  p.textContent = p.textContent + '继续想，再补充一段推理。';
+});
+await page.waitForTimeout(900);
+const reasoningGrow = await page.evaluate(() => ({
+  text: window.__dshState.sentences.join(''),
+  spoken: window.__spoken.join(''),
+}));
+check('思考变长也不读', !reasoningGrow.text.includes('继续想') && !reasoningGrow.spoken.includes('继续想'), '');
+
+// 正式回答出现后才读
+await page.evaluate(() => {
+  const row = document.createElement('div');
+  row.setAttribute('data-chat-turn', '901');
+  row.setAttribute('data-chat-flow-kind', 'assistant-step');
+  row.setAttribute('data-chat-group-part', 'response');
+  row.innerHTML = '<p>正式回答第一句。</p>';
+  document.getElementById('reason-turn').appendChild(row);
+});
+await page.waitForTimeout(1200);
+const answerAfterReason = await page.evaluate(() => ({
+  text: window.__dshState.sentences.join(''),
+  spoken: window.__spoken.join(''),
+}));
+check('思考之后的正式回答会读', answerAfterReason.text.includes('正式回答第一句') || answerAfterReason.spoken.includes('正式回答第一句'),
+  JSON.stringify(answerAfterReason.text.slice(-24)));
+check('读正式回答时也不带思考', !answerAfterReason.text.includes('先分析') && !answerAfterReason.spoken.includes('先分析'), '');
+
 check('页面无 JS 异常', errors.length === 0, errors.slice(0, 2).join(' | '));
 
 const failed = results.filter((r) => !r.ok);
