@@ -14,13 +14,19 @@
 ## 测试
 
 ```powershell
-npm test            # 纯函数（切句、偏移、分段、版本）
+npm test            # 纯函数 + 死代码检查（顶层函数 / state 字段零引用就红）
 npm run e2e         # 面板、多段回答、Alt+X、Alt+点击起点
 npm run e2e:stream  # 开放式回合边生成边读、思考、问题卡片、闭合
 npm run e2e:code    # 代码块逐字高亮（有头）
 npm run e2e:hl      # 高亮跟随采样（有头）
 npm run e2e:stop    # 真实引擎停止/重启（有头）
 ```
+
+死代码检查的约定（`tests/dead-code.test.mjs`）：
+
+- `__dshTest` 里的引用**不算**运行时使用；只给测试用的函数要显式加进 `ALLOW_TEST_ONLY`
+- 测试报死函数/死状态，当场删；不要加空调用骗过测试
+- 它只扫文本，注释里提到名字会算“使用”——这是已知局限
 
 改了「读什么 / 从哪开始读」：`npm test` + `e2e` + `e2e:stream` 必须全绿，
 并在真实页面跑 `__dshStreamProbe()` 确认思考行 `reasoning=true`、朗读流里没有它们。

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.14
+// @version      1.21.15
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.14';
+  const LOCAL_VERSION = '1.21.15';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -265,11 +265,6 @@
     return el.closest ? el.closest(TURN_SEL) : null;
   }
 
-  function lastTurn() {
-    const turns = document.querySelectorAll(TURN_SEL);
-    return turns.length ? turns[turns.length - 1] : null;
-  }
-
   const BLOCK_SEL = 'p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th';
 
   function scopeOfTurn(turn) {
@@ -475,11 +470,6 @@
   // （生成中那个分支不带）。两个一起查，避免"尾标先挂、正文还在补"。
   function turnClosed(turn) {
     return !!document.querySelector('[data-turn-tail="' + turn + '"][data-actions-reveal]');
-  }
-
-  function textOfEl(el) {
-    const blocks = collectBlocks(el);
-    return blocks.length ? textFromBlocks(blocks) : (el.innerText || '').trim();
   }
 
   // 正在读这一条时，新内容直接接在队尾，不打断、不重念
@@ -2664,17 +2654,6 @@
       if (r.width > 0 && r.height > 0 && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom) {
         return t;
       }
-    }
-    return null;
-  }
-
-  function blockAtPoint(x, y, doc) {
-    const d = doc || document;
-    let el = deepElementFromPoint(x, y, d);
-    while (el && el !== d.body) {
-      const txt = (el.innerText || '').trim();
-      if (txt.length > 60 && txt.length < 20000) return el;
-      el = el.parentElement;
     }
     return null;
   }
