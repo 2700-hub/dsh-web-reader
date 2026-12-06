@@ -141,6 +141,23 @@
   window.__dshState = state; // 调试用
   window.__dshHighlight = highlightChar; // 调试用
 
+  // 管道登记表：新增/替换朗读路径时必须同步这里。
+  //   active = 正式路径
+  //   temp   = 探索期临时路径；发版守卫会拒绝（先拍板：转正或删掉）
+  //   legacy = 确定保留一阵的旧路径；到 until 版本必须处理
+  const PIPELINES = {
+    'manual-click': { status: 'active', entry: 'handleAltClick', note: 'Alt+点击正文' },
+    'auto-new-turn': { status: 'active', entry: 'readTurnDelta', note: '新回合自动读' },
+    'auto-delta': { status: 'active', entry: 'appendAutoSentences', note: '同一回合追加接队尾' },
+    'legacy-nested-fallback': {
+      status: 'temp',
+      entry: 'collectTurnStream',
+      note: '无 group-part 的老版本：最外层取不到时放宽嵌套',
+      decide: '改 legacy + until（保留到哪个版本），还是直接删掉',
+    },
+  };
+  window.__dshPipelines = PIPELINES; // 调试/发版守卫用
+
   // 测试钩子：纯函数在 Node 里用 vm 加载本文件时可见（浏览器里只是多挂一个对象，无副作用）
   window.__dshTest = {
     splitSentences,

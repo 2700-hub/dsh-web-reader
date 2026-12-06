@@ -45,6 +45,8 @@ npm run e2e:stop    # 真实引擎停止/重启（有头）
 ## 改代码时
 
 - 换逻辑的三步：改调用点 → 搜旧函数名 → 删定义、状态和对应测试。
+- 新增/替换朗读路径：**同一次提交**更新脚本里的 `PIPELINES` 登记表。
+  临时路径标 `temp`（`release.mjs` 会拒绝发版），旧路径删掉或标 `legacy` + `until`。
 - 不要为了「别漏读」放宽数据来源；宁可静默不读，也不能读错源。
 - 兜底和启发式必须有自己的状态测试，否则不许留。
-- 发布：`node scripts/release.mjs` → 补 CHANGELOG → commit → tag → push（Actions 自动发 Release）。
+- 发布：先 `node scripts/release.mjs --check` 过管道检查 → `node scripts/release.mjs` → 补 CHANGELOG → commit → tag → push。
