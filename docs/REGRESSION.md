@@ -17,16 +17,18 @@
 
 ## 0. 不变量（每次改动都要确认）
 
-这些是「一旦不成立，就是 bug」的东西。验收时先过这 5 条，再看功能。
+规则本身在 [SPEC.md](SPEC.md) §5，这里是验收动作，不重复定义。
+先过 INV1–INV7，再看功能。
 
-| # | 不变量 | 怎么验 | 对应条目 |
-|---|---|---|---|
-| INV1 | 同一时刻只有一个音源 | 播放中切本地/系统、被抢占时，不该同时出声 | A5、N5 |
-| INV2 | 同一段内容不会被自动读第二遍 | 日志里没有重复的 `play` / `append` 文本 | N4 |
-| INV3 | 只从回答容器取文本 | 读出来的内容里没有思考 | N3、N9 |
-| INV4 | 停止后不再有排队播放 | `stop` 之后没有新的 `play` | N7 |
-| INV5 | 换会话不读旧消息 | `new-session` 之后没有 `play` | N8 |
-| INV6 | 高亮只画在当前会话、仍 connected 的元素上 | 切会话后 `boxDisplay` 应为 `none` | N11 |
+| # | 怎么验 | 对应条目 |
+|---|---|---|
+| INV1 | 播放中切本地/系统、被抢占时，不该同时出声 | A5、N5 |
+| INV2 | 日志里没有重复的 `play` / `append` 文本 | N4 |
+| INV3 | `__dshStreamProbe()` 里思考行 `reasoning=true`，朗读流没有它们 | N3、N9 |
+| INV4 | `stop` 之后没有新的 `play` | N7 |
+| INV5 | `new-session` 之后没有 `play` | N8 |
+| INV6 | 点第 5 段从第 5 段读（长回合、表格、代码块、问题卡片都试） | D1–D4、K4 |
+| INV7 | 开放式回合边生成边读，半句不读，闭合不重读 | N1、N2、N4 |
 
 > 加新功能时先问：它会不会破坏上面某一条？会，就补一条用例。
 
@@ -68,7 +70,7 @@
 - [ ] **D4** 点表格单元格 → 从该格开始
 - [ ] **D5** 点消息之间的空白 → 不朗读、不高亮
 - [ ] **D6** 点用户消息 → 只读回答区
-- [ ] **D7** 点思考区 → 读的是你点的内容（当前版本不做隐藏内容过滤，属预期）
+- [ ] **D7** 点思考区（过程容器）→ 不朗读隐藏内容；点问题卡片 → 读题干、不读你选的答案
 
 ## E. 切句与分段
 
@@ -138,32 +140,22 @@
 - 长文本的音质和停顿由系统语音决定
 - GitHub raw 有几分钟 CDN 缓存，更新检查可能延迟
 - `deepElementFromPoint` 最多穿透 5 层 shadow DOM
-- 自动朗读只认 `data-chat-turn` / `data-turn-process-answer` / `data-turn-tail`；dsh 改结构就会失效（失效表现是「不读」，不是「乱读」）
+- 自动朗读只认 `data-chat-turn` / `data-chat-group-part` / `data-turn-tail`；dsh 改结构就会失效（失效表现是「不读」，不是「乱读」）
 
 ## M. 发版检查
 
 - [ ] **M1** `npm test` 全绿
-- [ ] **M2** `@version` 与 `LOCAL_VERSION` 一致（用 `node scripts/release.mjs` 改，别手改）
-- [ ] **M3** `CHANGELOG.md` 有本节，写了「变更 / 修复 / 技术说明」
-- [ ] **M4** `README.md` 的功能列表和现状一致
-- [ ] **M5** `git tag -a vX.Y.Z` 并推送
-- [ ] **M6** 在真实 dsh 页面跑一遍 A1–A10
+- [ ] **M2** `npm run e2e` + `npm run e2e:stream` 全绿（改了朗读/定位再加 `e2e:code`、`e2e:hl`、`e2e:stop`）
+- [ ] **M3** `@version` 与 `LOCAL_VERSION` 一致（用 `node scripts/release.mjs` 改，别手改）
+- [ ] **M4** `CHANGELOG.md` 有本节，写了「变更 / 修复 / 技术说明」
+- [ ] **M5** `README.md` 的功能列表和现状一致
+- [ ] **M6** `git tag -a vX.Y.Z` 并推送
+- [ ] **M7** 在真实 dsh 页面跑一遍 A1–A10
 
 ## N. 自动朗读 v2（可选，默认关闭）
 
-先跑一次自检，确认 DOM 契约对得上：
-
-```js
-__dshAutoProbe()
-// 期望：每项 { turn, closed, answer: "data-turn-process-answer" 或 "flow-kind=assistant", kinds, seen }
-// closed 只表示整轮结束；没结束的回合也会"边生成边读"（见 readTurnDelta）
-
-__dshStreamProbe(回合号)
-// 期望：rows 里思考行 group="reasoning"、reasoning=true；回答行 group="response"
-// streamLen > 0 且 streamHead 不含思考内容
-// 流 = 最外层 assistant-step 行 + 问题卡片的 dt（dd 是用户答案，不念）
-// 思考行两条路径都排除：data-chat-group-part="reasoning" 优先，嵌套只是兜底判据
-```
+规则和探针见 [SPEC.md](SPEC.md) §2、§3、§5；这里只列验收动作。
+先跑一次 `__dshStreamProbe()`，确认思考行 `reasoning=true`、回答行 `group="response"`。
 
 - [ ] **N1** 勾选「自动朗读新回复」后，发一条消息 → 讲完一句就开始读，不用等整轮结束
 - [ ] **N2** 生成过程中也会读：只读已经成句的；半句话等标点补上再读
@@ -183,7 +175,7 @@ __dshStreamProbe(回合号)
 ## O. 报障包（一次性发，别一条一条问）
 
 ```
-版本：v1.16.0（面板/Console 里抄）
+版本：vX.Y.Z（面板/Console 里抄）
 编号：D1、K4（能对上清单就写编号）
 现象：点第 5 段，从第 1 段开始读
 复现：刷新 → 打开任意长回复 → Alt+点第 5 段（每次都这样 / 偶发）

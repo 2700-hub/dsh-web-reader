@@ -1,0 +1,44 @@
+# AGENTS.md
+
+## 这个项目
+
+`dsh-web-reader.user.js`：DSH Web GUI 的朗读插件（单文件 userscript，无构建）。
+手改这一个文件，改完用测试和真实页面验证。
+
+## 硬约束
+
+- **单文件分发**：不要拆分 userscript，不要引入运行时依赖。
+- **版本号只能递增**：用 `node scripts/release.mjs X.Y.Z "摘要"`，别手改 `@version`。
+- **读什么 / 从哪读** 由 [docs/SPEC.md](docs/SPEC.md) 定义；改这块必须同步更新 SPEC。
+
+## 测试
+
+```powershell
+npm test            # 纯函数（切句、偏移、分段、版本）
+npm run e2e         # 面板、多段回答、Alt+X、Alt+点击起点
+npm run e2e:stream  # 开放式回合边生成边读、思考、问题卡片、闭合
+npm run e2e:code    # 代码块逐字高亮（有头）
+npm run e2e:hl      # 高亮跟随采样（有头）
+npm run e2e:stop    # 真实引擎停止/重启（有头）
+```
+
+改了「读什么 / 从哪开始读」：`npm test` + `e2e` + `e2e:stream` 必须全绿，
+并在真实页面跑 `__dshStreamProbe()` 确认思考行 `reasoning=true`、朗读流里没有它们。
+
+## 文档地图
+
+| 文件 | 作用 |
+|---|---|
+| [docs/SPEC.md](docs/SPEC.md) | 契约、可读流、状态机、不变量、决策记录 |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | 代码怎么组织、哪些约束不能破 |
+| [docs/REGRESSION.md](docs/REGRESSION.md) | 手动回归清单 |
+| [docs/BACKLOG.md](docs/BACKLOG.md) | 待办池 |
+
+规则只写一处：能机器检查的写进测试，SPEC 只写「必须成立什么 + 为什么」。
+
+## 改代码时
+
+- 换逻辑的三步：改调用点 → 搜旧函数名 → 删定义、状态和对应测试。
+- 不要为了「别漏读」放宽数据来源；宁可静默不读，也不能读错源。
+- 兜底和启发式必须有自己的状态测试，否则不许留。
+- 发布：`node scripts/release.mjs` → 补 CHANGELOG → commit → tag → push（Actions 自动发 Release）。

@@ -31,6 +31,34 @@ git push --follow-tags origin main
 
 ---
 
+## [1.21.14] - 2026-12-06
+
+### 变更
+
+- 规格收拢：新增 `docs/SPEC.md`（DOM 契约、可读流、状态机、不变量、决策记录、验证矩阵），
+  删掉 `SYSTEM-MODEL.md` / `SYSTEM-MODEL.solved.md` 两份过期草稿
+- `docs/REGRESSION.md` 只留手动验收动作，规则细节指向 SPEC，去掉重复定义
+- `docs/ARCHITECTURE.md` 改成现状：段锚定高亮、可读流、边生成边读、调试探针
+- 新增 `AGENTS.md`：单文件约束、测试命令、改读逻辑的三步、发布流程
+- `docs/BACKLOG.md` 去重去旧，只留在办事项
+
+### 修复
+
+- 删除死代码：`pickNewTurns()`、`textOfEls()`、`autoWaitLogged`、`autoListEl`
+  （逻辑换掉后没人调，却容易让下一次改动误判）
+- 单测同步删掉 `pickNewTurns` 用例
+
+### 技术说明
+
+这是纯整理，不改运行时行为。做它的原因：1.21.11 加的“放宽兜底”就是一条
+没有状态测试的旧约定，而文件里还躺着上一版扫描逻辑的函数，读代码时很难分清
+哪条路径还活着。整理后规则只有一份、死路径清零。
+
+验证：`npm test` 30/30、`npm run e2e` 10/10、`npm run e2e:stream` 17/17、
+`npm run e2e:code` PASS、`npm run e2e:stop` 7/7。
+
+---
+
 ## [1.21.13] - 2026-12-06
 
 ### 变更

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.13
+// @version      1.21.14
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.13';
+  const LOCAL_VERSION = '1.21.14';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -105,10 +105,8 @@
     autoHref: '',
     autoInit: false,
     autoTimer: 0,
-    autoListEl: null,
     autoSession: '',
     resume: null,
-    autoWaitLogged: new Set(),
     // 每个回合"读到哪了"：开放式回合会边生成边追加，只读新增部分，不重复念
     autoRead: new Map(),
     autoTurn: 0,
@@ -153,7 +151,6 @@
     compareVersions,
     estimateFor,
     uniqueTurnIds,
-    pickNewTurns,
     shouldAutoRead,
   };
 
@@ -331,10 +328,6 @@
     return out;
   }
 
-  function textOfEls(els) {
-    return textFromBlocks(collectBlocksMulti(els));
-  }
-
   /* ---------------- 自动朗读：判定逻辑（纯函数，单测覆盖） ---------------- */
 
   // 把 data-chat-turn 的值去重、排序、丢掉非法值
@@ -348,13 +341,6 @@
       out.push(n);
     }
     return out.sort((a, b) => a - b);
-  }
-
-  // 基线之后、还没读过的回合
-  function pickNewTurns(ids, seen, baseline) {
-    const done = new Set(seen || []);
-    const base = baseline || 0;
-    return uniqueTurnIds(ids).filter((n) => n > base && !done.has(n));
   }
 
   // 值不值得自动读：至少两个字，且含字母/数字/汉字（纯标点、纯空白不读）
