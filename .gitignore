@@ -3,3 +3,7 @@ node_modules/
 .DS_Store
 Thumbs.db
 tools/e2e/out.png
+
+# 探索笔记、临时脚本、失败方案：不进版本库（见 AGENTS.md「探索」）
+scratch/*
+!scratch/README.md
