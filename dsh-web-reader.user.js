@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.17
+// @version      1.21.18
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.17';
+  const LOCAL_VERSION = '1.21.18';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -303,14 +303,17 @@
     return turn.querySelector(ANSWER_SEL) || turn;
   }
 
+  // 不在块标签里的可见文字也要收：GenUI 常把段落渲染进 div/span，
+  // 只要同一条回答里还有一个 <p>，以前这些碎片就会被整段跳过。
+  const ORPHAN_SKIP = 'button, [role="button"], input, textarea, select, svg, [contenteditable="true"]';
+
   // 按"块"取文本：段落 / 列表项 / 标题各算一块，块之间用换行分隔。
   // 同时记下每块在全文里的起始位置——点哪块就从哪块读，不再有行数偏差。
   function collectBlocks(scope) {
     if (!scope) return [];
     const all = Array.prototype.slice.call(scope.querySelectorAll(BLOCK_SEL));
     const leaf = all.filter((el) => !all.some((o) => o !== el && el.contains(o)) && isRendered(el));
-    const blocks = [];
-    let start = 0;
+    const units = [];
     leaf.forEach((el) => {
       let t = (el.innerText || '').trim();
       if (!t) t = (el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -320,8 +323,32 @@
         t = t.replace(/\s*\n\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
         if (t.length > 400) t = t.slice(0, 400);
       }
-      blocks.push({ el, text: t, start });
-      start += t.length + 1;
+      units.push({ el, text: t });
+    });
+    // 没有块祖先的可见文字：按直接父元素聚成块
+    const extras = new Map();
+    const walker = scope.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode())) {
+      const p = node.parentElement;
+      if (!p || !isRendered(p)) continue;
+      if (p.closest(ORPHAN_SKIP)) continue;
+      const inside = p.closest(BLOCK_SEL);
+      if (inside && scope.contains(inside)) continue;
+      if (!/\S/.test(node.nodeValue || '')) continue;
+      extras.set(p, (extras.get(p) || '') + node.nodeValue);
+    }
+    extras.forEach((text, el) => {
+      const t = text.replace(/\s+/g, ' ').trim();
+      if (t) units.push({ el, text: t });
+    });
+    // 块和碎片按 DOM 顺序合并，偏移才对得上点击位置
+    units.sort((a, b) => (a.el === b.el ? 0 : (a.el.compareDocumentPosition(b.el) & 4 ? -1 : 1)));
+    const blocks = [];
+    let start = 0;
+    units.forEach((u) => {
+      blocks.push({ el: u.el, text: u.text, start });
+      start += u.text.length + 1;
     });
     if (!blocks.length) {
       const t = (scope.innerText || '').trim();
@@ -809,6 +836,16 @@
     });
   };
   window.__dshAutoScan = scanAuto;
+
+  // 排查"到底会被念成什么"：返回完整可读流文本（不截断）
+  window.__dshStreamText = function (turnId) {
+    const ids = uniqueTurnIds(Array.prototype.map.call(
+      document.querySelectorAll('[data-chat-turn]'),
+      (r) => r.getAttribute('data-chat-turn'),
+    ));
+    const id = turnId || ids[ids.length - 1];
+    return id ? collectTurnStream(id).text : '';
+  };
 
   // 排查"哪些行会被念"：回答行、问题卡片、被跳过的过程行，一眼看清
   window.__dshStreamProbe = function (turnId) {

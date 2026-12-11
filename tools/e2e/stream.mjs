@@ -251,6 +251,11 @@ await page.evaluate(() => {
         <pre id="g902hidden">{"items":[{"type":"text","content":"隐藏源码甲"}]}</pre>
       </div>
       <div data-genui-svg="1"><p>可见的组件文字。</p></div>
+      <div class="genui-text">GenUI 用 div 渲染的段落。</div>
+      <div data-genui-steps>
+        <div class="step"><span class="step-title">第一步标题</span><span class="step-body">GET 一次页面</span></div>
+      </div>
+      <button>复制</button>
       <p hidden>hidden 属性的旧内容。</p>
       <p aria-hidden="true">aria-hidden 的旧内容。</p>
       <p id="g902b">源码之后还有一段可见的话。</p>
@@ -278,6 +283,14 @@ check('可见的组件文字照常读',
 check('可见的后半段也读（不会卡在隐藏块上）',
   genui.text.includes('源码之后还有一段可见的话') || genui.spoken.includes('源码之后还有一段可见的话'),
   JSON.stringify(genui.text.slice(-30)));
+check('div/span 渲染的段落也要读（GenUI 不用 p 包文字）',
+  genui.text.includes('GenUI 用 div 渲染的段落') || genui.spoken.includes('GenUI 用 div 渲染的段落'),
+  JSON.stringify(genui.text.slice(-60)));
+check('GenUI 步骤组件的标题和正文要读',
+  (genui.text.includes('第一步标题') || genui.spoken.includes('第一步标题'))
+  && (genui.text.includes('GET 一次页面') || genui.spoken.includes('GET 一次页面')),
+  JSON.stringify(genui.text.slice(-60)));
+check('按钮文案（复制）不读', !genui.text.includes('复制') && !genui.spoken.includes('复制'), '');
 check('hidden / aria-hidden 的内容不读',
   !genui.text.includes('属性') && !genui.text.includes('aria-hidden') && !genui.spoken.includes('属性'),
   JSON.stringify(genui.text.slice(-40)));
