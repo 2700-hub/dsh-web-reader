@@ -238,6 +238,53 @@ check('思考之后的正式回答会读', answerAfterReason.text.includes('正�
   JSON.stringify(answerAfterReason.text.slice(-24)));
 check('读正式回答时也不带思考', !answerAfterReason.text.includes('先分析') && !answerAfterReason.spoken.includes('先分析'), '');
 
+// GenUI 类插件：渲染组件时把原始 ```dsh-ui 源码留在 display:none 的块里。
+// 看不见的不能读（也不能进高亮缓存，否则光标会锚在没有矩形的位置上）。
+await page.evaluate(() => {
+  const turn = document.createElement('div');
+  turn.id = 'genui-turn';
+  turn.innerHTML = `
+    <div data-chat-turn="902" data-chat-flow-kind="assistant-step">
+      <p id="g902a">先说一句结论。</p>
+      <div class="md-code-block" style="display:none">
+        <div>代码块</div>
+        <pre id="g902hidden">{"items":[{"type":"text","content":"隐藏源码甲"}]}</pre>
+      </div>
+      <div data-genui-svg="1"><p>可见的组件文字。</p></div>
+      <p hidden>hidden 属性的旧内容。</p>
+      <p aria-hidden="true">aria-hidden 的旧内容。</p>
+      <p id="g902b">源码之后还有一段可见的话。</p>
+    </div>`;
+  document.body.appendChild(turn);
+});
+await page.waitForTimeout(1600);
+const genui = await page.evaluate(() => {
+  const row = document.querySelector('[data-chat-turn="902"]');
+  return {
+    probe: window.__dshStreamProbe(902),
+    text: window.__dshState.sentences.join(''),
+    spoken: window.__spoken.join(''),
+    rawLen: (row.textContent || '').length,
+    hl: window.__dshHlProbe(),
+  };
+});
+check('GenUI 隐藏源码不进朗读流',
+  !genui.probe.streamHead.includes('"items"') && !genui.text.includes('隐藏源码甲') && !genui.spoken.includes('"items"'),
+  JSON.stringify(genui.probe.streamHead.slice(0, 50)));
+check('隐藏块被统计出来', genui.probe.hiddenBlocks >= 3, 'hiddenBlocks=' + genui.probe.hiddenBlocks);
+check('可见的组件文字照常读',
+  genui.text.includes('可见的组件文字') || genui.spoken.includes('可见的组件文字'),
+  JSON.stringify(genui.text.slice(-30)));
+check('可见的后半段也读（不会卡在隐藏块上）',
+  genui.text.includes('源码之后还有一段可见的话') || genui.spoken.includes('源码之后还有一段可见的话'),
+  JSON.stringify(genui.text.slice(-30)));
+check('hidden / aria-hidden 的内容不读',
+  !genui.text.includes('属性') && !genui.text.includes('aria-hidden') && !genui.spoken.includes('属性'),
+  JSON.stringify(genui.text.slice(-40)));
+check('高亮缓存不含隐藏文字',
+  genui.hl.cacheNormLen > 0 && genui.hl.cacheNormLen < genui.rawLen - 40,
+  'cacheNormLen=' + genui.hl.cacheNormLen + ' rawLen=' + genui.rawLen);
+
 check('页面无 JS 异常', errors.length === 0, errors.slice(0, 2).join(' | '));
 
 const failed = results.filter((r) => !r.ok);

@@ -31,6 +31,29 @@ git push --follow-tags origin main
 
 ---
 
+## [1.21.17] - 2026-12-12
+
+### 变更
+
+- 朗读只读「看得见」的内容：`display:none` / `visibility:hidden` / `[hidden]` / `aria-hidden="true"` 的块跳过。
+- GenUI 这类把原始 dsh-ui 源码留在隐藏块里的插件，不会再被念出源码，高亮也不会卡住。
+
+### 修复
+
+- 朗读 GenUI 回答时念出用户看不见的代码（隐藏 `md-code-block` 里的 JSON）。
+- 光标卡住：高亮缓存把隐藏块也算进文本，段锚定落到没有矩形的位置，高亮不跟、进度像卡死。
+
+### 技术说明
+
+- 隐藏块在 `display:none` 的祖先里时，`innerText` 会退化成 `textContent`，所以必须在块选择阶段就过滤。
+- 高亮缓存 `buildHlCache` 逐文本节点建 norm，同样会收进隐藏副本；现在逐节点用 `isRendered()` 过滤。
+- `isRendered()` 优先用 `checkVisibility({ checkVisibilityCSS: true })`，老浏览器回退到逐级 `getComputedStyle`。
+- 验证：`e2e:stream` 新增 GenUI 用例（隐藏源码 / hidden / aria-hidden / 高亮缓存长度）；
+  真实会话 session-94f29397 回合 70：streamLen 3922→1312，隐藏源码不出现，Alt 点击从所点行开始，
+  高亮 normPos 90→195 持续前进。
+
+---
+
 ## [1.21.16] - 2026-12-06
 
 ### 变更

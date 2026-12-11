@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.16
+// @version      1.21.17
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.16';
+  const LOCAL_VERSION = '1.21.17';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -278,6 +278,26 @@
 
   const BLOCK_SEL = 'p, li, h1, h2, h3, h4, h5, h6, pre, blockquote, td, th';
 
+  // 插件（例如 GenUI）会把原始源码留在看不见的块里：display:none 的 md-code-block
+  // 里放着完整的 ```dsh-ui JSON，hidden / aria-hidden 的节点也可能是旧内容。
+  // 看不见的不读，也不进高亮缓存——否则会把用户看不到的代码念出来，
+  // 高亮还会锚到没有矩形的位置（表现就是光标卡住不跟）。
+  function isRendered(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.closest && el.closest('[hidden], [aria-hidden="true"]')) return false;
+    if (typeof el.checkVisibility === 'function') {
+      try { return el.checkVisibility({ checkVisibilityCSS: true }); } catch (err) { /* 老浏览器没有 */ }
+    }
+    const view = el.ownerDocument && el.ownerDocument.defaultView;
+    if (!view) return false;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const cs = view.getComputedStyle(n);
+      if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+      if (n === el.ownerDocument.body) break;
+    }
+    return true;
+  }
+
   function scopeOfTurn(turn) {
     if (!turn) return null;
     return turn.querySelector(ANSWER_SEL) || turn;
@@ -288,7 +308,7 @@
   function collectBlocks(scope) {
     if (!scope) return [];
     const all = Array.prototype.slice.call(scope.querySelectorAll(BLOCK_SEL));
-    const leaf = all.filter((el) => !all.some((o) => o !== el && el.contains(o)));
+    const leaf = all.filter((el) => !all.some((o) => o !== el && el.contains(o)) && isRendered(el));
     const blocks = [];
     let start = 0;
     leaf.forEach((el) => {
@@ -355,15 +375,26 @@
     return t.length >= 2 && /[\p{L}\p{N}]/u.test(t);
   }
 
+  // 整段的可见文本：跳过看不见的节点（克隆节点没有布局，innerText 会把隐藏内容吐出来）
+  function visibleTextOf(scope) {
+    if (!scope) return '';
+    const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
+    let out = '';
+    let node;
+    while ((node = walker.nextNode())) {
+      if (!node.parentElement || !isRendered(node.parentElement)) continue;
+      const t = node.textContent || '';
+      if (t) out += t;
+    }
+    return out.replace(/\s+/g, ' ').trim();
+  }
+
   function textOfTurn(turn) {
     const scope = scopeOfTurn(turn);
     if (!scope) return '';
     const blocks = collectBlocks(scope);
     if (blocks.length) return textFromBlocks(blocks);
-    const clone = scope.cloneNode(true);
-    clone.querySelectorAll('button, [data-actions-reveal], [data-scroll-down], [data-scroll-up], textarea, input')
-      .forEach((n) => n.remove());
-    return (clone.innerText || clone.textContent || '').trim();
+    return visibleTextOf(scope);
   }
 
   /* ---------------- 自动朗读：只认 dsh 的 data 属性，不猜类名 ---------------- */
@@ -796,6 +827,10 @@
       head: (r.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40),
     }));
     const stream = collectTurnStream(id);
+    const hiddenBlocks = autoRows(id).reduce(
+      (n, r) => n + Array.prototype.filter.call(r.querySelectorAll(BLOCK_SEL), (el) => !isRendered(el)).length,
+      0,
+    );
     return {
       turn: id,
       closed: turnClosed(id),
@@ -803,6 +838,7 @@
       streamEls: stream.els.length,
       streamLen: stream.text.length,
       streamHead: stream.text.replace(/\s+/g, ' ').slice(0, 120),
+      hiddenBlocks,
       rec: state.autoRead.get(id) || null,
     };
   };
@@ -837,6 +873,9 @@
       index: state.index,
       sentences: state.sentences.length,
       hlTrace: window.__dshHlTrace,
+      cacheNormLen: state.hlCache && state.hlCache.norm ? state.hlCache.norm.length : 0,
+      chunkIndex: state.hlChunk ? state.hlChunk.index : -1,
+      chunkLen: state.hlChunk && state.hlChunk.text ? state.hlChunk.text.length : 0,
       startCount: state.startCount || 0,
       boundaryCount: state.boundaryCount || 0,
       sinceUserScroll: Date.now() - (state.lastUserScroll || 0),
@@ -1005,6 +1044,7 @@
       const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
       let node;
       while ((node = walker.nextNode())) {
+        if (!node.parentElement || !isRendered(node.parentElement)) continue;
         const t = node.textContent || '';
         if (!t) continue;
         nodes.push({ node, start: raw.length, len: t.length });
