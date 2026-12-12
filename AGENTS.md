@@ -17,6 +17,7 @@
 npm test            # 纯函数 + 死代码检查（顶层函数 / state 字段零引用就红）
 npm run e2e         # 面板、多段回答、Alt+X、Alt+点击起点
 npm run e2e:stream  # 开放式回合边生成边读、思考、问题卡片、闭合
+npm run e2e:hscroll # 朗读宽表格 / 长卡片时横向滚动跟随
 npm run e2e:code    # 代码块逐字高亮（有头）
 npm run e2e:hl      # 高亮跟随采样（有头）
 npm run e2e:stop    # 真实引擎停止/重启（有头）

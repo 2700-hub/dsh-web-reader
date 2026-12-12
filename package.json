@@ -8,6 +8,7 @@
     "test:watch": "node --test --watch",
     "e2e": "node tools/e2e/auto-read.mjs",
     "e2e:stream": "node tools/e2e/stream.mjs",
+    "e2e:hscroll": "node tools/e2e/hscroll.mjs",
     "e2e:stop": "node tools/e2e/stop-headed.mjs",
     "e2e:hl": "node tools/e2e/hl-headed.mjs",
     "e2e:code": "node tools/e2e/hl-code-headed.mjs",

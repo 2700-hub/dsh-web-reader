@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.18
+// @version      1.21.19
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.18';
+  const LOCAL_VERSION = '1.21.19';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -1125,6 +1125,23 @@
     if (window.__dshScrollTrace.length > 30) window.__dshScrollTrace.shift();
   }
 
+  // 找最近的可滚动祖先：axis = 'x' 横向（表格 / 卡片），'y' 纵向
+  function scrollableAncestor(node, axis) {
+    const win = (node && node.ownerDocument && node.ownerDocument.defaultView) || window;
+    const rootBody = (node && node.ownerDocument && node.ownerDocument.body) || document.body;
+    let p = node && node.parentElement;
+    while (p && p !== rootBody) {
+      const st = win.getComputedStyle(p);
+      if (axis === 'x') {
+        if (/(auto|scroll)/.test(st.overflowX) && p.scrollWidth > p.clientWidth + 8) return { el: p, win };
+      } else if (/(auto|scroll)/.test(st.overflowY) && p.scrollHeight > p.clientHeight + 8) {
+        return { el: p, win };
+      }
+      p = p.parentElement;
+    }
+    return { el: null, win };
+  }
+
   function revealRect(rect, node) {
     if (!rect) { scrollTrace({ skip: 'no-rect' }); return; }
     if (state.paused) { scrollTrace({ skip: 'paused' }); return; }
@@ -1134,49 +1151,72 @@
       scrollTrace({ skip: 'user-scroll', age: now - (state.lastUserScroll || 0) });
       return;
     }
-    // 我们自己刚滚过，等它稳定，避免和滚动事件互相拉扯
-    if (now - (state.autoScrollAt || 0) < 500) { scrollTrace({ skip: 'just-scrolled' }); return; }
-    const vh = window.innerHeight;
-    const target = vh * 0.45;
-    const delta = rect.top - target;
-    if (Math.abs(delta) < 8) { scrollTrace({ skip: 'in-place', delta: Math.round(delta) }); return; }
-    if (now - (state.lastScrollAt || 0) < 250) { scrollTrace({ skip: 'throttled' }); return; }
-    state.lastScrollAt = now;
-    state.autoScrollAt = now;
-    let p = node && node.parentElement;
-    let scroller = null;
-    const win = (node && node.ownerDocument && node.ownerDocument.defaultView) || window;
-    const rootBody = (node && node.ownerDocument && node.ownerDocument.body) || document.body;
-    while (p && p !== rootBody) {
-      const st = win.getComputedStyle(p);
-      if (/(auto|scroll)/.test(st.overflowY) && p.scrollHeight > p.clientHeight + 8) { scroller = p; break; }
-      p = p.parentElement;
+
+    const y = scrollableAncestor(node, 'y');
+    const x = scrollableAncestor(node, 'x');
+    const win = y.win;
+    const vh = win.innerHeight || window.innerHeight;
+    const vDelta = rect.top - vh * 0.45;
+    // 横向：表格 / 卡片比视口宽时，当前字超出可见范围就横向跟一下
+    const xBox = x.el
+      ? x.el.getBoundingClientRect()
+      : { left: 0, right: win.innerWidth || window.innerWidth };
+    const margin = 60;
+    let hDelta = 0;
+    if (rect.left < xBox.left + margin) hDelta = rect.left - (xBox.left + margin);
+    else if (rect.right > xBox.right - margin) hDelta = rect.right - (xBox.right - margin);
+
+    const needV = Math.abs(vDelta) >= 8;
+    const needH = Math.abs(hDelta) >= 8;
+    if (!needV && !needH) { scrollTrace({ skip: 'in-place', delta: Math.round(vDelta), dx: Math.round(hDelta) }); return; }
+
+    // 横向不节流：卡片宽度有限，字一过边就立刻跟。瞬时滚动没有动画，不会和别的东西打架。
+    if (needH) {
+      const scroller = x.el;
+      const sName = scroller ? String(scroller.className || scroller.tagName).slice(0, 28) : 'window-x';
+      const before = scroller ? scroller.scrollLeft : win.scrollX;
+      scrollTrace({ scrollX: Math.round(hDelta), left: Math.round(rect.left), right: Math.round(rect.right), scroller: sName, before: Math.round(before) });
+      try {
+        if (scroller) scroller.scrollLeft = before + hDelta;
+        else win.scrollTo(win.scrollX + hDelta, win.scrollY);
+      } catch (err) { /* 忽略 */ }
+      // 横向滚完内容坐标变了，立刻按新位置重画高亮，不然框会停在旧坐标
+      if (state.hlChunk) queueCharHighlight(state.scopeEl, state.hlChunk.text, state.hlChunk.index);
     }
-    const sName = scroller ? String(scroller.className || scroller.tagName).slice(0, 28) : 'window';
-    const before = scroller ? scroller.scrollTop : win.scrollY;
-    scrollTrace({ scroll: Math.round(delta), top: Math.round(rect.top), scroller: sName, before: Math.round(before) });
-    try {
-      if (scroller) scroller.scrollBy({ top: delta, behavior: 'smooth' });
-      else win.scrollBy({ top: delta, behavior: 'smooth' });
-      // 平滑滚动可能被页面的 scroll anchoring 吃掉：450ms 后没动就瞬时补一次
-      setTimeout(() => {
-        try {
-          const after = scroller ? scroller.scrollTop : win.scrollY;
-          if (Math.abs(after - before) < 4) {
-            scrollTrace({ retry: 'instant', scroller: sName });
-            if (scroller) scroller.scrollTop = before + delta;
-            else win.scrollTo(0, win.scrollY + delta);
+
+    if (needV) {
+      // 我们自己刚滚过，等它稳定，避免和滚动事件互相拉扯
+      if (now - (state.autoScrollAt || 0) < 500) { scrollTrace({ skip: 'just-scrolled' }); return; }
+      if (now - (state.lastScrollAt || 0) < 250) { scrollTrace({ skip: 'throttled' }); return; }
+      state.lastScrollAt = now;
+      state.autoScrollAt = now;
+      const scroller = y.el;
+      const sName = scroller ? String(scroller.className || scroller.tagName).slice(0, 28) : 'window';
+      const before = scroller ? scroller.scrollTop : win.scrollY;
+      scrollTrace({ scroll: Math.round(vDelta), top: Math.round(rect.top), scroller: sName, before: Math.round(before) });
+      try {
+        if (scroller) scroller.scrollBy({ top: vDelta, behavior: 'smooth' });
+        else win.scrollBy({ top: vDelta, behavior: 'smooth' });
+        // 平滑滚动可能被页面的 scroll anchoring 吃掉：450ms 后没动就瞬时补一次
+        setTimeout(() => {
+          try {
+            const after = scroller ? scroller.scrollTop : win.scrollY;
+            if (Math.abs(after - before) < 4) {
+              scrollTrace({ retry: 'instant', scroller: sName });
+              if (scroller) scroller.scrollTop = before + vDelta;
+              else win.scrollTo(win.scrollX, win.scrollY + vDelta);
+            }
+          } catch (err) { /* 忽略 */ }
+        }, 450);
+        // 滚动动画结束后再定位一次，高亮框才不会被留在旧位置（只定位，不再滚）
+        clearTimeout(state.scrollTimer);
+        state.scrollTimer = setTimeout(() => {
+          if (state.playing && state.hlChunk && state.scopeEl && state.scopeEl.length && !state.paused) {
+            highlightChar(state.scopeEl, state.hlChunk.text, state.hlChunk.index, { noScroll: true });
           }
-        } catch (err) { /* 忽略 */ }
-      }, 450);
-      // 滚动动画结束后再定位一次，高亮框才不会被留在旧位置（只定位，不再滚）
-      clearTimeout(state.scrollTimer);
-      state.scrollTimer = setTimeout(() => {
-        if (state.playing && state.hlChunk && state.scopeEl && state.scopeEl.length && !state.paused) {
-          highlightChar(state.scopeEl, state.hlChunk.text, state.hlChunk.index, { noScroll: true });
-        }
-      }, 420);
-    } catch (err) { /* 忽略 */ }
+        }, 420);
+      } catch (err) { /* 忽略 */ }
+    }
   }
 
   // 逐字高亮：charIndex 是这一段文本里的字符下标
