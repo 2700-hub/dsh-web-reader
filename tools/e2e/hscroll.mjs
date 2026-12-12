@@ -160,6 +160,9 @@ if (process.env.E2E_DEBUG) {
 const scrolled = samples.some((s) => s.scrollLeft > 0);const traceX = samples.some((s) => s.traceX);
 const visible = samples.filter((s) => s.scrollLeft > 0 && s.boxDisplay === 'block' && s.boxRight != null && s.wrapRight != null);
 const inView = visible.length > 0 && visible.every((s) => s.boxRight <= s.wrapRight + 12);
+const posVals = [...new Set(samples.map((s) => s.scrollLeft).filter((v) => v > 0))];
+const paged = posVals.length > 0 && posVals.length <= 6 && posVals.every((v) => v >= 100);
+const atLeft = visible.length > 0 && visible.every((s) => s.boxRight <= s.wrapRight - 60);
 const readTable = last.sentences.includes('第三列丙') || last.sentences.includes('第二行第三列');
 const played = await page.evaluate(() => window.__spoken.join(''));
 
@@ -168,6 +171,9 @@ check('宽卡片会被横向自动滚动', scrolled, 'maxScrollLeft=' + Math.max
 check('横向滚动有记录（scrollX 事件）', traceX, '');
 check('高亮始终留在卡片可见范围内', inView,
   'maxOverflow=' + (visible.length ? Math.max(...visible.map((s) => Math.round(s.boxRight - s.wrapRight))) : 'n/a'));
+check('横向是整页翻，不是逐字挪', paged, 'scrollLeft=' + JSON.stringify(posVals));
+check('翻页后字在左边，右边露出后文', atLeft,
+  'minRightGap=' + (visible.length ? Math.min(...visible.map((s) => Math.round(s.wrapRight - s.boxRight))) : 'n/a'));
 check('表格后面的内容也读了', readTable, JSON.stringify(last.sentences.slice(-40)));
 check('朗读内容覆盖了表格文字', played.includes('第一列甲') && played.includes('第三列丙'), played.slice(0, 60));
 check('页面无 JS 异常', errors.length === 0, errors.slice(0, 2).join(' | '));

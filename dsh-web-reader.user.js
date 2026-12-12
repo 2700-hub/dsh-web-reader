@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         dsh web 朗读
 // @namespace    local.dsh.reader
-// @version      1.21.19
+// @version      1.21.20
 // @description  dsh web 回复朗读：连续播、语速、可拖动进度条、Alt+点哪儿从哪儿读
 // @match        *://*/*
 // @run-at       document-start
@@ -24,7 +24,7 @@
   if (window.top !== window.self) return;
 
   // 版本号：优先读管理器提供的 GM_info，拿不到再用本地常量
-  const LOCAL_VERSION = '1.21.19';
+  const LOCAL_VERSION = '1.21.20';
   const SCRIPT_VERSION = (typeof GM_info !== 'undefined' && GM_info && GM_info.script && GM_info.script.version)
     ? GM_info.script.version
     : LOCAL_VERSION;
@@ -1162,9 +1162,14 @@
       ? x.el.getBoundingClientRect()
       : { left: 0, right: win.innerWidth || window.innerWidth };
     const margin = 60;
+    // 横向翻页而不是逐字挪：字碰到右边就把整页翻过去，让当前字回到左边，
+    // 右边留出一整屏「接下来要读的」——符合"先扫一眼、再逐字看"的阅读习惯。
+    const pad = 80;
     let hDelta = 0;
-    if (rect.left < xBox.left + margin) hDelta = rect.left - (xBox.left + margin);
-    else if (rect.right > xBox.right - margin) hDelta = rect.right - (xBox.right - margin);
+    if (x.el) {
+      if (rect.right > xBox.right - margin) hDelta = rect.left - (xBox.left + pad);
+      else if (rect.left < xBox.left + 2) hDelta = rect.left - (xBox.left + pad);
+    }
 
     const needV = Math.abs(vDelta) >= 8;
     const needH = Math.abs(hDelta) >= 8;
